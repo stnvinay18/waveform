@@ -3,9 +3,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY requirements.txt requirements-ai.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-# Build with: docker build --build-arg WITH_AI=1 -t waveform .
-ARG WITH_AI=0
-RUN if [ "$WITH_AI" = "1" ]; then pip install --no-cache-dir -r requirements-ai.txt; fi
+# Build with --build-arg WITH_AI=0 to skip Demucs and Whisper
+ARG WITH_AI=1
+RUN if [ "$WITH_AI" = "1" ]; then \
+      pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch && \
+      pip install --no-cache-dir -r requirements-ai.txt; \
+    fi
 COPY backend backend
 COPY frontend frontend
 WORKDIR /app/backend

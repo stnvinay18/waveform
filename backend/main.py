@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import socket
+import tempfile
 import threading
 import time
 import uuid
@@ -35,6 +36,34 @@ UPLOAD_EXT = VIDEO_EXT | {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 ID_RE = re.compile(r"^[a-f0-9]{32}$")
 heavy = threading.Semaphore(int(os.getenv("MAX_HEAVY_JOBS", "2")))
 YDL = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 20}
+
+
+def _cookie_file():
+    """Return a cookies.txt path from COOKIES_FILE or inline YTDLP_COOKIES, if set."""
+    p = os.getenv("COOKIES_FILE", "").strip()
+    if p and Path(p).is_file():
+        return p
+    raw = os.getenv("YTDLP_COOKIES", "").strip()
+    if raw:
+        dst = Path(tempfile.gettempdir()) / "waveform-cookies.txt"
+        dst.write_text(raw.replace("\\n", "\n") + "\n", encoding="utf-8")
+        return str(dst)
+    return None
+
+
+def _ydl_opts(**extra):
+    opts = {**YDL, **extra}
+    if cf := _cookie_file():
+        opts["cookiefile"] = cf
+    return opts
+
+
+def _yt_error(exc, fallback):
+    """Map yt-dlp bot/login/rate-limit errors to a clearer message."""
+    msg = str(exc).lower()
+    if any(k in msg for k in ("not a bot", "login required", "logged-in", "cookies", "authentication", "rate-limit", "429", "403")):
+        return "This site blocked the server or requested login/bot verification. Try uploading the file directly, or configure COOKIES_FILE / YTDLP_COOKIES on the server."
+    return fallback
 
 app = FastAPI(title="Waveform")
 
@@ -100,10 +129,11 @@ class EditIn(BaseModel):
 def info(b: UrlIn):
     check_url(b.url)
     try:
-        with yt_dlp.YoutubeDL(YDL) as y:
+        with yt_dlp.YoutubeDL(_ydl_opts()) as y:
             d = y.extract_info(b.url, download=False)
-    except Exception:
-        raise HTTPException(422, "Couldn’t read that link. It may be private, removed or unsupported.")
+    except Exception as e:
+        log.exception("info failed")
+        raise HTTPException(422, _yt_error(e, "Couldn’t read that link. It may be private, removed or unsupported."))
     if (d.get("duration") or 0) > MAX_MIN * 60:
         raise HTTPException(413, f"Clips longer than {MAX_MIN} minutes aren’t supported.")
     return {"title": d.get("title") or "Untitled", "duration": d.get("duration"),
@@ -115,17 +145,17 @@ def download(b: DownloadIn):
     check_url(b.url)
     h = b.quality if b.quality in (480, 720, 1080) else 720
     fid = uuid.uuid4().hex
-    opts = {**YDL, "outtmpl": str(STORAGE / f"{fid}.%(ext)s"), "merge_output_format": "mp4",
-            "format": f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best",
-            "match_filter": yt_dlp.utils.match_filter_func(f"duration <? {MAX_MIN * 60}"),
-            "max_filesize": MAX_UPLOAD * 2}
+    opts = _ydl_opts(outtmpl=str(STORAGE / f"{fid}.%(ext)s"), merge_output_format="mp4",
+                     format=f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best",
+                     match_filter=yt_dlp.utils.match_filter_func(f"duration <? {MAX_MIN * 60}"),
+                     max_filesize=MAX_UPLOAD * 2)
     with heavy:
         try:
             with yt_dlp.YoutubeDL(opts) as y:
                 y.extract_info(b.url, download=True)
-        except Exception:
+        except Exception as e:
             log.exception("download failed")
-            raise HTTPException(422, "Couldn’t download that clip. It may be private, too long or unsupported.")
+            raise HTTPException(422, _yt_error(e, "Couldn’t download that clip. It may be private, too long or unsupported."))
     p = find(fid)
     return {"id": fid, "kind": kind(p)}
 

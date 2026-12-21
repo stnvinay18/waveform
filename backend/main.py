@@ -39,13 +39,14 @@ YDL = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout":
 
 
 def _cookie_file():
-    """Return a cookies.txt path from COOKIES_FILE or inline YTDLP_COOKIES, if set."""
+    """Return a writable cookies.txt copy from COOKIES_FILE or inline YTDLP_COOKIES."""
+    dst = Path(tempfile.gettempdir()) / "waveform-cookies.txt"
     p = os.getenv("COOKIES_FILE", "").strip()
     if p and Path(p).is_file():
-        return p
+        dst.write_text(Path(p).read_text(encoding="utf-8"), encoding="utf-8")
+        return str(dst)
     raw = os.getenv("YTDLP_COOKIES", "").strip()
     if raw:
-        dst = Path(tempfile.gettempdir()) / "waveform-cookies.txt"
         dst.write_text(raw.replace("\\n", "\n") + "\n", encoding="utf-8")
         return str(dst)
     return None
